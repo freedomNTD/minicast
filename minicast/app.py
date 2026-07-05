@@ -47,6 +47,8 @@ class MiniCast(App):
         self.menubar_icon_menuitem = None
         self.open_config_menuitem = None
         self.rename_menuitem = None
+        self.view_log_menuitem = None
+        self.clear_log_menuitem = None
         self.copy_menuitem = None
         # progress / recent blocks are built lazily while casting
         self.progress_menuitem = None
@@ -136,6 +138,8 @@ class MiniCast(App):
 
         self.open_config_menuitem = MenuItem(_("Open Config Directory"), self.on_open_config_click)
         self.rename_menuitem = MenuItem(_("Rename Device"), self.on_rename_device_click)
+        self.view_log_menuitem = MenuItem(_("View Log"), self.on_view_log_click)
+        self.clear_log_menuitem = MenuItem(_("Clear Log"), self.on_clear_log_click)
 
         player_settings = self.service.renderer.renderer_setting.build_menu()
 
@@ -147,7 +151,8 @@ class MiniCast(App):
         recent_block = [self.recent_menuitem, None]
         player_block = player_settings + ([None] if len(player_settings) > 0 else [])
         preference_block = [self.menubar_icon_menuitem, self.rename_menuitem,
-                            self.open_config_menuitem] + \
+                            self.open_config_menuitem,
+                            self.view_log_menuitem, self.clear_log_menuitem] + \
             ([None] if platform_options else []) + platform_options
 
         return status_block + recent_block + player_block + preference_block
@@ -291,6 +296,12 @@ class MiniCast(App):
                             callback=self._make_copy_callback(uri)),
                     ])
                 children.append(entry_item)
+            # Footer entry to wipe the whole history. Only shown when there is
+            # something to clear. A leading separator keeps it visually
+            # distinct from the real entries.
+            children.append(None)
+            children.append(MenuItem(_("Clear History"),
+                                     callback=self.on_clear_recent_click))
         self.recent_menuitem.children = children
         if self.platform is Platform.Darwin:
             # rumps builds its menu tree once at startup and does not observe
@@ -301,6 +312,11 @@ class MiniCast(App):
             # pystray rebuilds the menu from self.menu on every open via a
             # lambda, so flagging it dirty is enough.
             self.update_menu()
+
+    def on_clear_recent_click(self, item):
+        Setting.clear_recent()
+        self.refresh_recent_menu()
+        self.notification(_("MiniCast"), _("History cleared"))
 
     def _make_replay_callback(self, uri, title):
         def _replay(_):
@@ -327,6 +343,32 @@ class MiniCast(App):
 
     def on_open_config_click(self, item):
         self.open_directory(SETTING_DIR)
+
+    def on_view_log_click(self, item):
+        """Open minicast.log in the OS default viewer/editor.
+
+        The file is created on demand so the viewer does not error out on a
+        fresh install where no log exists yet.
+        """
+        log_path = os.path.join(SETTING_DIR, 'minicast.log')
+        try:
+            if not os.path.exists(log_path):
+                open(log_path, 'a').close()
+            self.open_file(log_path)
+        except Exception as e:
+            logger.error("view log failed: %s", e)
+            self.notification(_("Error"), _("Cannot open log file"))
+
+    def on_clear_log_click(self, item):
+        """Truncate minicast.log to zero bytes."""
+        log_path = os.path.join(SETTING_DIR, 'minicast.log')
+        try:
+            with open(log_path, 'w'):
+                pass
+            self.notification(_("MiniCast"), _("Log cleared"))
+        except Exception as e:
+            logger.error("clear log failed: %s", e)
+            self.notification(_("Error"), _("Cannot clear log file"))
 
     def on_rename_device_click(self, item):
         """Pop a dialog and rename the DLNA device live."""

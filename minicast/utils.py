@@ -238,11 +238,23 @@ class Setting:
 
     @staticmethod
     def get_recent(limit=8):
-        """Return the recent-cast list (newest first), capped at ``limit``."""
+        """Return the recent-cast list (newest first).
+
+        ``limit <= 0`` means "no limit" (used by the Next/Previous queue
+        navigation, which needs the full history). Otherwise the list is
+        capped at ``limit`` entries.
+        """
         entries = Setting.get(SettingProperty.RecentURIs, []) or []
-        if isinstance(entries, list):
+        if not isinstance(entries, list):
+            return []
+        if limit and limit > 0:
             return entries[:limit]
-        return []
+        return entries
+
+    @staticmethod
+    def clear_recent():
+        """Wipe the recent-cast history."""
+        Setting.set(SettingProperty.RecentURIs, [])
 
     @staticmethod
     def system_shell(shell):

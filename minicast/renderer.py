@@ -127,6 +127,21 @@ class Renderer:
     def set_media_speed(self, data: float):
         pass
 
+    def set_media_screenshot(self, path: str = ""):
+        """Save a screenshot of the current frame.
+
+        :param path: absolute destination path. When empty the renderer
+            should pick a sensible default in its own writeable location.
+        """
+        pass
+
+    def set_media_play_mode(self, mode: str):
+        """Apply a DLNA play mode (NORMAL / REPEAT_ONE / REPEAT_ALL / SHUFFLE
+        / SHUFFLE_NOREPEAT) to the player. Renderers that have no notion of
+        a playlist may treat some of these as no-ops.
+        """
+        pass
+
     # The following methods are usually used to update the states of
     # DLNA Renderer according to the status obtained from the player.
     # So, when your player state changes, call the following methods.

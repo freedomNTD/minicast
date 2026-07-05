@@ -54,6 +54,15 @@ msgstr "暂无投屏历史"
 msgid "Cannot replay this item"
 msgstr "无法重播此项"
 
+msgid "Clear History"
+msgstr "清空历史"
+
+msgid "History cleared"
+msgstr "历史已清空"
+
+msgid "No media in queue"
+msgstr "队列中没有媒体"
+
 # --- status block ---
 
 msgid "Listening"
@@ -78,6 +87,21 @@ msgstr "深色图案"
 
 msgid "Open Config Directory"
 msgstr "打开配置目录"
+
+msgid "View Log"
+msgstr "查看日志"
+
+msgid "Clear Log"
+msgstr "清空日志"
+
+msgid "Log cleared"
+msgstr "日志已清空"
+
+msgid "Cannot open log file"
+msgstr "无法打开日志文件"
+
+msgid "Cannot clear log file"
+msgstr "无法清空日志"
 
 msgid "Start At Login"
 msgstr "开机自启"
@@ -136,6 +160,24 @@ msgstr "窗口置顶"
 
 msgid "Playback Speed"
 msgstr "播放倍速"
+
+msgid "Volume"
+msgstr "音量"
+
+msgid "Mute"
+msgstr "静音"
+
+msgid "Screenshot"
+msgstr "截图"
+
+msgid "Nothing is playing"
+msgstr "当前没有播放内容"
+
+msgid "Screenshot saved"
+msgstr "截图已保存"
+
+msgid "Screenshot failed"
+msgstr "截图失败"
 
 msgid "Hardware Decode"
 msgstr "硬件解码"

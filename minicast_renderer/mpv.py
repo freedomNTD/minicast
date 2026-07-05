@@ -154,6 +154,55 @@ class MPVRenderer(Renderer):
         """
         self.send_command(['set_property', 'speed', data])
 
+    def set_media_screenshot(self, path: str = ""):
+        """Save a screenshot of the current frame via mpv.
+
+        mpv's ``screenshot-to-file`` takes an absolute path and a flags value
+        where ``0`` = video, ``1`` = window. We always grab the video and let
+        mpv pick the format from the extension (.png / .jpg). When ``path``
+        is empty we fall back to a timestamped file under SETTING_DIR so it
+        works in frozen (PyInstaller) builds where the CWD is not reliable.
+
+        No-ops (returning ``None``) when nothing is playing, so callers don't
+        need to repeat the guard.
+        """
+        if not self.playing:
+            logger.debug("screenshot skipped: nothing is playing")
+            return None
+        if not path:
+            from minicast.utils import SETTING_DIR
+            ts = time.strftime('%Y%m%d_%H%M%S')
+            path = os.path.join(SETTING_DIR, 'minicast_{}.png'.format(ts))
+        # Flag must be the integer 0 (video), not a string — mpv rejects
+        # 'video' with "invalid argument".
+        self.send_command(['screenshot-to-file', path, 0])
+        cherrypy.engine.publish('app_notify',
+                                "MiniCast", _("Screenshot saved"))
+        return path
+
+    def set_media_play_mode(self, mode: str):
+        """Map a DLNA play mode to mpv loop properties.
+
+        - REPEAT_ONE -> loop-file=inf
+        - REPEAT_ALL -> loop-playlist=inf (best single-item approximation)
+        - everything else (NORMAL / SHUFFLE*) -> both loop properties off
+
+        SHUFFLE has no meaningful effect on a single item; we log it at debug
+        instead of silently dropping it, so misbehaviour is traceable.
+        """
+        if mode == 'REPEAT_ONE':
+            self.send_command(['set_property', 'loop-file', 'inf'])
+            self.send_command(['set_property', 'loop-playlist', 'no'])
+        elif mode == 'REPEAT_ALL':
+            self.send_command(['set_property', 'loop-file', 'no'])
+            self.send_command(['set_property', 'loop-playlist', 'inf'])
+        else:
+            if mode.startswith('SHUFFLE'):
+                logger.debug("play mode %s treated as NORMAL (no shuffle for "
+                             "a single item)", mode)
+            self.send_command(['set_property', 'loop-file', 'no'])
+            self.send_command(['set_property', 'loop-playlist', 'no'])
+
     def set_observe(self):
         """Set several property that needed observe
         """
@@ -177,7 +226,17 @@ class MPVRenderer(Renderer):
             ['observe_property', ObserveProperty.sub.value,
              'sub-visibility'])
 
-        self.set_media_volume(Setting.get(SettingProperty.PlayerDefaultVolume, 100))
+        # Restore the saved volume / mute preference on (re)start so mpv
+        # does not always come up at the hard-coded 100%.
+        saved_volume = Setting.get(SettingProperty.PlayerVolume, 100)
+        if saved_volume not in MPVRendererSetting.VOLUME_OPTIONS:
+            saved_volume = 100
+        self.set_media_volume(saved_volume)
+        self.set_state_volume(saved_volume)
+        if Setting.get(SettingProperty.PlayerMute,
+                       SettingProperty.PlayerMute_Off.value) == \
+                SettingProperty.PlayerMute_On.value:
+            self.set_media_mute(True)
 
     def _publish_progress(self, force=False, playing=None):
         """Publish a throttled progress update to the bus.
@@ -578,17 +637,28 @@ class SettingProperty(Enum):
 
     PlayerDefaultVolume = 500
 
+    PlayerMute = 600
+    PlayerMute_Off = 0
+    PlayerMute_On = 1
+
+    PlayerVolume = 700
+
 
 class MPVRendererSetting(RendererSetting):
     # Available playback speeds; index is used as the menu item data and the
     # value stored in settings (PlayerSpeed).
     SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2]
+    # Available volume presets (percent). Index doubles as the menu data.
+    VOLUME_OPTIONS = [0, 25, 50, 75, 100]
 
     def __init__(self):
         self.playerPositionItem = None
         self.playerSizeItem = None
         self.playerHWItem = None
         self.playerSpeedItem = None
+        self.playerVolumeItem = None
+        self.playerMuteItem = None
+        self.playerScreenshotItem = None
         self.renderer = None  # set by MPVRenderer after creation
         Setting.load()
         self.setting_player_size = Setting.get(SettingProperty.PlayerSize,
@@ -604,6 +674,12 @@ class MPVRendererSetting(RendererSetting):
         self.setting_player_speed = Setting.get(SettingProperty.PlayerSpeed, 1)
         if self.setting_player_speed not in MPVRendererSetting.SPEED_OPTIONS:
             self.setting_player_speed = 1
+        # Volume / mute. Volume defaults to 100 (full); mute defaults to off.
+        self.setting_player_volume = Setting.get(SettingProperty.PlayerVolume, 100)
+        if self.setting_player_volume not in MPVRendererSetting.VOLUME_OPTIONS:
+            self.setting_player_volume = 100
+        self.setting_player_mute = Setting.get(SettingProperty.PlayerMute,
+                                               SettingProperty.PlayerMute_Off.value)
 
     def build_menu(self):
         self.playerPositionItem = MenuItem(_("Player Position"),
@@ -671,12 +747,38 @@ class MPVRendererSetting(RendererSetting):
         self.playerSizeItem.items()[self.setting_player_size].checked = True
         self.playerOntopItem.checked = True if self.setting_player_ontop == 1 else False
 
+        # Volume submenu: presets 0 / 25 / 50 / 75 / 100. Data carries the
+        # actual volume value (not the index), matching how Speed does it.
+        self.playerVolumeItem = MenuItem(
+            _("Volume"),
+            children=App.build_menu_item_group(
+                ["{}%".format(v) for v in MPVRendererSetting.VOLUME_OPTIONS],
+                self.on_renderer_volume_clicked))
+        for i in self.playerVolumeItem.items():
+            i.data = MPVRendererSetting.VOLUME_OPTIONS[i.data]
+            if i.data == self.setting_player_volume:
+                i.checked = True
+
+        # Mute toggle.
+        self.playerMuteItem = MenuItem(_("Mute"), self.on_renderer_mute_clicked)
+        self.playerMuteItem.checked = (self.setting_player_mute ==
+                                       SettingProperty.PlayerMute_On.value)
+
+        # Screenshot: saves the current frame to SETTING_DIR. Only meaningful
+        # while casting, but the menu item is always shown (it no-ops when
+        # nothing is playing).
+        self.playerScreenshotItem = MenuItem(_("Screenshot"),
+                                             self.on_renderer_screenshot_clicked)
+
         return [
             self.playerPositionItem,
             self.playerSizeItem,
             self.playerHWItem,
             self.playerOntopItem,
             self.playerSpeedItem,
+            self.playerVolumeItem,
+            self.playerMuteItem,
+            self.playerScreenshotItem,
         ]
 
     def reloadPlayer(self):
@@ -754,3 +856,50 @@ class MPVRendererSetting(RendererSetting):
                 self.renderer.set_state_speed(str(speed))
             except Exception as e:
                 logger.error("set playback speed failed: %s", e)
+
+    def on_renderer_volume_clicked(self, item):
+        # Radio-style selection of a volume preset.
+        for i in self.playerVolumeItem.items():
+            i.checked = False
+        item.checked = True
+        volume = item.data
+        self.setting_player_volume = volume
+        Setting.set(SettingProperty.PlayerVolume, volume)
+        # Apply live — volume is a runtime mpv property, no reload needed.
+        if self.renderer is not None and self.renderer.playing:
+            try:
+                self.renderer.set_media_volume(volume)
+                self.renderer.set_state_volume(volume)
+            except Exception as e:
+                logger.error("set volume failed: %s", e)
+        # Turning the volume up implicitly un-mutes.
+        if volume > 0 and self.playerMuteItem.checked:
+            self.playerMuteItem.checked = False
+            self.setting_player_mute = SettingProperty.PlayerMute_Off.value
+            Setting.set(SettingProperty.PlayerMute,
+                        SettingProperty.PlayerMute_Off.value)
+
+    def on_renderer_mute_clicked(self, item):
+        item.checked = not item.checked
+        mute = item.checked
+        self.setting_player_mute = (SettingProperty.PlayerMute_On.value if mute
+                                    else SettingProperty.PlayerMute_Off.value)
+        Setting.set(SettingProperty.PlayerMute, self.setting_player_mute)
+        if self.renderer is not None and self.renderer.playing:
+            try:
+                self.renderer.set_media_mute(mute)
+                self.renderer.set_state_mute(mute)
+            except Exception as e:
+                logger.error("set mute failed: %s", e)
+
+    def on_renderer_screenshot_clicked(self, item):
+        if self.renderer is None or not self.renderer.playing:
+            cherrypy.engine.publish('app_notify',
+                                    "MiniCast", _("Nothing is playing"))
+            return
+        try:
+            self.renderer.set_media_screenshot()
+        except Exception as e:
+            logger.error("screenshot failed: %s", e)
+            cherrypy.engine.publish('app_notify',
+                                    "MiniCast", _("Screenshot failed"))

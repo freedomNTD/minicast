@@ -342,6 +342,22 @@ class App:
         else:
             subprocess.Popen(["xdg-open", path], env=self.get_env())
 
+    def open_file(self, path):
+        """Open a single file with the OS default application (viewer/editor).
+
+        Distinct from open_directory: on Windows we use the ``start`` verb
+        (``explorer.exe <file>`` would just reveal it in Explorer instead of
+        opening it), and on macOS/Linux the same ``open`` / ``xdg-open``
+        commands used for directories also open individual files.
+        """
+        if self.platform == Platform.Darwin:
+            subprocess.Popen(['open', path])
+        elif self.platform == Platform.Win32:
+            # ``start`` is a cmd builtin, so it must run through cmd.exe.
+            subprocess.Popen(['cmd', '/c', 'start', '', path])
+        else:
+            subprocess.Popen(["xdg-open", path], env=self.get_env())
+
     @staticmethod
     def build_menu_item_group(titles, callback):
         items = []

@@ -3,6 +3,7 @@ import json
 import re
 import time
 import uuid
+import gettext
 import http.client
 import logging
 import cherrypy
@@ -17,6 +18,13 @@ from .utils import load_xml, XMLPath, Setting
 
 logger = logging.getLogger("Protocol")
 logger.setLevel(logging.INFO)
+
+# Module-level gettext fallback. ``DLNAProtocol.__init__`` rebinds this to the
+# app's active translation function (which honours the user's locale), but
+# having a default here means ``_("...")`` is always bound even if some code
+# path runs before an instance is created (or in the fallback branch at the
+# bottom of this module that builds a bare ``DLNAProtocol()``).
+_ = gettext.gettext
 
 SERVICE_STATE_OBSERVED = {
     "AVTransport": ['TransportState',
@@ -351,16 +359,21 @@ class Service:
 
 class DLNAProtocol(Protocol):
 
-    def __init__(self):
+    def __init__(self, lang=gettext.gettext):
         super(DLNAProtocol, self).__init__()
+        # Rebind the module-level ``_`` to the app's active translation
+        # function so DLNA handler responses are localised. The module already
+        # defaults ``_`` to ``gettext.gettext`` for safety.
+        global _
+        _ = lang
         self.running = False
         self.state_list = {}
         self.action_list = {}
         self.event_thread = None
         self.event_subscribes = {}  # subscribe devices
         self.state_queue = queue.Queue()  # states needed be send to subscribe devices
-        self.removed_device_queue = queue.Queue()  # devices needed be removed
-        self.append_device_queue = queue.Queue()  # devices needed be added
+        self.removed_device_queue = queue.Queue()  # devices needed to be removed
+        self.append_device_queue = queue.Queue()  # devices needed to be added
         self.init_services()  # create services handle function from xml file
         self.init_state()  # set default value
 
@@ -588,6 +601,7 @@ class DLNAProtocol(Protocol):
         if method not in [
             'AVTransport_GetPositionInfo',
             'AVTransport_GetTransportInfo',
+            'AVTransport_GetMediaInfo',
             'RenderingControl_GetVolume'
         ]:
             logger.info("{} {}".format(method, param))
@@ -609,7 +623,9 @@ class DLNAProtocol(Protocol):
             output = service_type.actions[action].output
             for arg in output:
                 res[arg.name] = self.state_list[arg.state].value
-        if method not in ['ConnectionManager_GetProtocolInfo', 'AVTransport_GetPositionInfo']:
+        if method not in ['ConnectionManager_GetProtocolInfo',
+                          'AVTransport_GetPositionInfo',
+                          'AVTransport_GetMediaInfo']:
             logger.info("{}res: {}".format("*" * 20, res))
         else:
             logger.info("{}res: {}".format("*" * 20, method))
@@ -738,6 +754,116 @@ class DLNAProtocol(Protocol):
         self.renderer.set_media_stop()
         self.set_state('TransportState', 'STOPPED')
         return {}
+
+    def AVTransport_Next(self, data):
+        self._navigate_queue(+1)
+        return {}
+
+    def AVTransport_Previous(self, data):
+        self._navigate_queue(-1)
+        return {}
+
+    def _navigate_queue(self, direction):
+        """Switch to the next/previous entry in the cast queue.
+
+        The queue reuses the Recent Cast history (newest first). We locate the
+        currently playing URI in it and move by ``direction`` (+1 / -1).
+        Boundaries wrap around so the queue is a ring, matching the
+        REPEAT_ALL-like behaviour most clients expect from Next/Previous.
+        Does nothing (and notifies) when the history is empty.
+
+        The index is recomputed on every call (no caching) because the
+        history may change between calls — a new cast pushes entries in,
+        "Clear History" wipes them, etc.
+        """
+        history = Setting.get_recent(limit=0) or []
+        if not history:
+            cherrypy.engine.publish('app_notify',
+                                    "MiniCast", _("No media in queue"))
+            return
+        try:
+            current_uri = self.get_state_url()
+        except Exception:
+            current_uri = ''
+        index = -1
+        for i, entry in enumerate(history):
+            if entry.get('uri') == current_uri:
+                index = i
+                break
+        if index < 0:
+            # Current media isn't in the queue (e.g. cast then cleared): start
+            # from the newest entry.
+            index = 0
+        else:
+            index = (index + direction) % len(history)
+        entry = history[index]
+        uri = entry.get('uri', '')
+        title = entry.get('title') or uri
+        if not uri:
+            return
+        self.set_state_url(uri)
+        self.renderer.set_media_url(uri)
+        self.renderer.set_media_title(title)
+        self.renderer.set_media_resume()
+        self.set_state('CurrentTrackTitle', title)
+        self.set_state('CurrentTrackURI', uri)
+
+    def AVTransport_SetPlayMode(self, data):
+        """Map DLNA play modes to mpv loop properties.
+
+        NORMAL       -> loop off
+        REPEAT_ONE   -> loop-file (repeat the current item)
+        REPEAT_ALL   -> loop-playlist (cycle the whole queue; closest mpv
+                        analogue when there is no real playlist)
+        SHUFFLE /
+        SHUFFLE_NOREPEAT -> no loop (shuffle isn't meaningful for a single item;
+                        kept as "normal" so clients still see a sane state)
+        """
+        new_mode = data['NewPlayMode'].value
+        self.set_state('CurrentPlayMode', new_mode)
+        if self.renderer is not None:
+            self.renderer.set_media_play_mode(new_mode)
+        return {}
+
+    def AVTransport_GetMediaInfo(self, data):
+        """Return real media info instead of empty defaults.
+
+        NrTracks / MediaDuration / CurrentURI / CurrentURIMetaData are read
+        back from live state, and NextURI is populated from the cast queue
+        (the next entry in Recent history), which is what some clients use
+        to show an "up next" item and to decide whether Next is available.
+        """
+        next_uri = ''
+        next_meta = ''
+        try:
+            history = Setting.get_recent(limit=0) or []
+            current_uri = self.get_state_url()
+            idx = -1
+            for i, entry in enumerate(history):
+                if entry.get('uri') == current_uri:
+                    idx = i
+                    break
+            if history:
+                if idx < 0:
+                    next_uri = history[0].get('uri', '')
+                    next_meta = history[0].get('title', '')
+                else:
+                    nxt = history[(idx + 1) % len(history)]
+                    next_uri = nxt.get('uri', '')
+                    next_meta = nxt.get('title', '')
+        except Exception as e:
+            logger.debug("GetMediaInfo next-uri lookup failed: %s", e)
+        return {
+            'NrTracks': self.get_state('NumberOfTracks'),
+            'MediaDuration': self.get_state_duration(),
+            'CurrentURI': self.get_state_url(),
+            'CurrentURIMetaData': self.get_state('CurrentTrackMetaData') or '',
+            'NextURI': next_uri,
+            'NextURIMetaData': next_meta,
+            'PlayMedium': 'NETWORK',
+            'RecordMedium': 'NOT_IMPLEMENTED',
+            'WriteStatus': 'NOT_IMPLEMENTED',
+        }
 
     # The following methods are usually used to update the states of
     # DLNA Renderer according to the status obtained from the player.
