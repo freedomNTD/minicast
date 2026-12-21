@@ -197,7 +197,7 @@ pyinstaller MiniCast-Mac.spec --noconfirm
 
 ## 📄 License | 许可证
 
-[MIT-NC（MIT 非商业许可）](LICENSE)：仅限非商业用途，商业使用需另行授权
+[MITNC-1.0（MIT + NO CLAUDE 许可）](LICENSE)：对所有人保持 MIT 开放，惟 Anthropic 及其关联方（含 Claude）除外
 
 ---
 
