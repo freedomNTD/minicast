@@ -195,7 +195,7 @@ pyinstaller MiniCast-Mac.spec --noconfirm
 
 ## 📄 License | 许可证
 
-[GPL-3.0](LICENSE)
+[MIT-NC（MIT 非商业许可）](LICENSE)：仅限非商业用途，商业使用需另行授权
 
 ---
 
