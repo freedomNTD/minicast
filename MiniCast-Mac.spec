@@ -42,6 +42,7 @@ a = Analysis(
         'pyobjc',
         'AppKit',
         'Foundation',
+        'minicast_toast', 'tkinter', 'PIL.ImageTk', 'PIL._tkinter_finder',
     ],
     hookspath=[],
     runtime_hooks=[],

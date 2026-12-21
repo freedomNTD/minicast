@@ -706,8 +706,8 @@ class DLNAProtocol(Protocol):
         uri = data['CurrentURI'].value
         logger.info(uri)
         self.set_state_url(uri)
-        self.renderer.set_media_url(uri)
         title = Setting.get_friendly_name()
+        track_title = art = None
         metadata = data['CurrentURIMetaData'].value
         # metadata 为空（客户端未提供或为空字符串）属于合法情况，
         # 不应报错。仅当确有内容时才尝试解析标题。
@@ -716,12 +716,20 @@ class DLNAProtocol(Protocol):
                 meta = etree.fromstring(metadata.encode())
                 title_xml = meta.find('.//{{{}}}title'.format(meta.nsmap['dc']))
                 if title_xml is not None and title_xml.text is not None:
-                    title = title_xml.text
+                    title = track_title = title_xml.text
+                art_xml = meta.find(
+                    './/{urn:schemas-upnp-org:metadata-1-0/upnp/}albumArtURI')
+                if art_xml is not None and art_xml.text:
+                    art = art_xml.text.strip()
                 metadata = etree.tostring(meta, encoding="UTF-8",
                                           xml_declaration=False).decode()
             except Exception as e:
                 logger.debug("parse CurrentURIMetaData failed: %s", e)
         self.set_state('CurrentTrackMetaData', metadata if metadata else '')
+        # Must be in place before playback starts.
+        self.renderer.set_media_metadata(
+            {'uri': uri, 'title': track_title, 'art': art})
+        self.renderer.set_media_url(uri)
         self.renderer.set_media_title(title)
         self.renderer.set_media_resume()
         self.set_state('CurrentTrackTitle', title)

@@ -3,5 +3,6 @@ cherrypy
 lxml
 psutil
 portend
+pillow
 rumps
 pyperclip

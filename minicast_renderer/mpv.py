@@ -19,6 +19,7 @@ from enum import Enum
 from minicast.utils import Setting
 from minicast.renderer import Renderer, RendererSetting
 from minicast.gui import App, MenuItem
+from minicast_renderer.notifier import NowPlayingNotifier
 
 if os.name == 'nt':
     import _winapi
@@ -26,6 +27,9 @@ if os.name == 'nt':
 
 logger = logging.getLogger("MPVRenderer")
 logger.setLevel(logging.INFO)
+
+
+TRACKS_REQUEST = 1001
 
 
 class ObserveProperty(Enum):
@@ -77,6 +81,9 @@ class MPVRenderer(Renderer):
         # in the starting parameters of MPV, and there is no need to wait for
         # one second to restart MPV.
         self.command_lock = threading.Lock()
+        self.notifier = NowPlayingNotifier(path, Setting.get_system_env())
+        self._metadata = {}  # uri -> info sent by the casting app
+        self._announce_pending = False
         self.renderer_setting = MPVRendererSetting()
         # Back-reference so the setting's menu callbacks can reach the live
         # player (e.g. changing playback speed sends an mpv command without
@@ -89,6 +96,29 @@ class MPVRenderer(Renderer):
         self._progress_position = '00:00:00'
         self._progress_duration = '00:00:00'
         self._progress_playing = False
+
+    def set_media_metadata(self, data):
+        """ data : {'uri', 'title', 'art'} """
+        self._metadata.pop(data['uri'], None)
+        self._metadata[data['uri']] = data
+        while len(self._metadata) > 20:
+            self._metadata.pop(next(iter(self._metadata)))
+
+    def _announce_if_audio(self, tracks):
+        """Show the card when the file has no real video (cover art only)."""
+        has_audio = any(t.get('type') == 'audio' for t in tracks)
+        has_video = any(t.get('type') == 'video'
+                        and not (t.get('albumart') or t.get('image'))
+                        for t in tracks)
+        if not has_audio or has_video:
+            return
+        uri = self.protocol.get_state_url()
+        info = self._metadata.get(uri, {})
+        title = info.get('title') or next(
+            (t for t in [self.protocol.get_state_title()]
+             if t and t != Setting.get_friendly_name()), None) \
+            or uri.split('?')[0].rstrip('/').split('/')[-1] or 'Unknown track'
+        self.notifier.show(title, uri, info.get('art'))
 
     def set_media_stop(self):
         self.send_command(['stop'])
@@ -264,7 +294,9 @@ class MPVRenderer(Renderer):
         """Update player state from mpv
         """
         res = json.loads(res)
-        if 'id' in res:
+        if res.get('request_id') == TRACKS_REQUEST:
+            self._announce_if_audio(res.get('data') or [])
+        elif 'id' in res:
             if res['id'] == ObserveProperty.volume.value:
                 logger.debug(res)
                 if 'data' in res and res['data'] is not None:
@@ -321,6 +353,9 @@ class MPVRenderer(Renderer):
         elif 'event' in res:
             logger.info(res)
             if res['event'] == 'end-file':
+                self._announce_pending = False
+                if res.get('reason') in ('stop', 'error', 'quit'):
+                    self.notifier.close()
                 cherrypy.engine.publish('renderer_av_stop')
                 self.playing = False
                 self._progress_position = '00:00:00'
@@ -341,6 +376,7 @@ class MPVRenderer(Renderer):
                                             res['file_error'])
             elif res['event'] == 'start-file':
                 self.playing = True
+                self._announce_pending = True
                 # self.set_state_transport('TRANSITIONING')
                 cherrypy.engine.publish('renderer_av_uri', self.protocol.get_state_url())
             elif res['event'] == 'seek':
@@ -352,6 +388,10 @@ class MPVRenderer(Renderer):
                 self.set_state_stop()
             elif res['event'] == 'playback-restart':
                 # video is ready to play
+                if self._announce_pending:  # once per file, not per seek
+                    self._announce_pending = False
+                    self.send_command(['get_property', 'track-list'],
+                                      request_id=TRACKS_REQUEST)
                 if self.pause:
                     self.set_state_pause()
                 else:
@@ -370,11 +410,13 @@ class MPVRenderer(Renderer):
         else:
             logger.debug(res)
 
-    def send_command(self, command):
+    def send_command(self, command, request_id=None):
         """Sending command to mpv
         """
         logger.debug("send command: " + str(command))
         data = {"command": command}
+        if request_id is not None:
+            data["request_id"] = request_id
         msg = json.dumps(data) + '\n'
         with self.command_lock:
             try:
@@ -458,6 +500,9 @@ class MPVRenderer(Renderer):
                 '--input-ipc-server={}'.format(self.mpv_sock),
                 '--image-display-duration=inf',
                 '--idle=yes',
+                # no window for music; video still opens one
+                '--audio-display=no',
+                '--force-window=no',
                 '--no-terminal',
                 '--on-all-workspaces',
                 '--hwdec=yes',
@@ -555,6 +600,7 @@ class MPVRenderer(Renderer):
         """Stop mpv and mpv ipc
         """
         super(MPVRenderer, self).stop()
+        self.notifier.close()
         logger.info("stopping mpv and mpv ipc")
         # stop mpv
         self.send_command(['quit'])

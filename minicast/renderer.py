@@ -91,6 +91,10 @@ class Renderer:
         """
         pass
 
+    def set_media_metadata(self, data):
+        """ data : dict with 'uri', 'title', 'art' """
+        pass
+
     def set_media_title(self, data):
         """ data : string
         """

@@ -2,6 +2,12 @@
 
 import os
 import sys
+
+# The packaged app relaunches itself to draw the "Now playing" card.
+if __name__ == '__main__' and sys.argv[1:2] == ['--toast']:
+    import minicast_toast
+    minicast_toast.main(sys.argv[2:])
+    sys.exit()
 import gettext
 import logging
 

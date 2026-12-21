@@ -22,7 +22,7 @@ INSTALL = ["appdirs", "cherrypy", "lxml", "psutil", "portend"]
 PACKAGES = find_packages()
 
 if sys.platform == 'darwin':
-    INSTALL += ["rumps", "pyperclip"]
+    INSTALL += ["pillow", "rumps", "pyperclip"]
 elif sys.platform == 'win32':
     INSTALL += ["pillow", "pyperclip", "pystray", "pywin32"]
 else:
@@ -85,6 +85,7 @@ setup(
     keywords=["mpv", "dlna", "renderer", "cast"],
     install_requires=INSTALL,
     packages=PACKAGES,
+    py_modules=['minicast_toast'],
     include_package_data=True,
     cmdclass={'compile_catalog': CompileCatalog},
     entry_points={

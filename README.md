@@ -1,3 +1,5 @@
+> **Fork:** music no longer opens an album-art window. A "Now playing" card slides in at the top right of the main monitor, coloured from the artwork. Video casting is unchanged. Running from source needs Tk (included with python.org installers).
+
 # MiniCast
 
 A lightweight, cross-platform DLNA / UPnP media renderer that turns your PC into a cast target. Built on [mpv](https://mpv.io) for playback and runs as a system-tray app on Windows, macOS, and Linux.
